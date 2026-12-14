@@ -1,261 +1,168 @@
+-- Vertical Lock + AUTO (Roblox Luau LocalScript)
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
-
+local UserInputService = game:GetService("UserInputService")
 local player = Players.LocalPlayer
-local character = player.Character or player.CharacterAdded:Wait()
-local humanoidRootPart = character:WaitForChild("HumanoidRootPart", 10)
-
--- Variable State
-local isLocked = false
-local lockPlatform = nil
-local renderConnection = nil
-local platformYOffset = 0 -- penyesuaian naik/turun papan dari tombol UP/DOWN (0 = titik spawn asli)
-local toggleButton = nil -- forward declaration (dipakai oleh handler respawn)
-
-local characterAddedConnection = player.CharacterAdded:Connect(function(newCharacter)
-	character = newCharacter
-	humanoidRootPart = character:WaitForChild("HumanoidRootPart", 10)
-
-	-- Matikan platform jika pemain mati / respawn
-	if isLocked then
-		isLocked = false
-		if lockPlatform then
-			lockPlatform:Destroy()
-			lockPlatform = nil
-		end
-		if renderConnection then
-			renderConnection:Disconnect()
-			renderConnection = nil
-		end
-	end
-
-	-- Sinkronkan tampilan tombol setelah reset otomatis
-	if toggleButton then
-		toggleButton.Text = "Lock Vertikal: OFF"
-		toggleButton.BackgroundColor3 = Color3.fromRGB(220, 50, 50)
-	end
+local guiParent = player:WaitForChild("PlayerGui")
+local old = guiParent:FindFirstChild("VerticalLockGui")
+if old then old:Destroy() end
+local gui = Instance.new("ScreenGui")
+gui.Name = "VerticalLockGui"
+gui.ResetOnSpawn = false
+gui.Parent = guiParent
+local locked, auto = false, false
+local platform, targetY, currentY
+local hold = 0
+local connections = {}
+local function button(name, x, y, h)
+    local b = Instance.new("TextButton")
+    b.Name = name
+    b.Text = name
+    b.Size = UDim2.fromOffset(50,h)
+    b.Position = UDim2.new(0.85,x,0.5,y)
+    b.BackgroundColor3 = Color3.fromRGB(60,60,60)
+    b.TextColor3 = Color3.new(1,1,1)
+    b.Font = Enum.Font.SourceSansBold
+    b.TextSize = 16
+    b.Parent = gui
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0,8)
+    corner.Parent = b
+    return b
+end
+local toggle = button("OFF",-80,-25,50)
+local autoButton = button("AUTO",-25,-25,50)
+local up = button("UP",-80,-95,40)
+local down = button("DOWN",-80,30,40)
+local hide = button("HIDE",-135,-25,50)
+local trigger = button("V",-80,-25,50)
+trigger.TextSize = 25
+trigger:FindFirstChildOfClass("UICorner").CornerRadius = UDim.new(1,0)
+trigger.Visible = false
+local mainButtons = {hide, toggle, autoButton, up, down}
+local function setHidden(hidden)
+    hold = 0
+    for _, b in ipairs(mainButtons) do b.Visible = not hidden end
+    trigger.Visible = hidden
+end
+hide.Activated:Connect(function() setHidden(true) end)
+local dragInput, dragStart, startPosition, moved
+trigger.InputBegan:Connect(function(input)
+    if dragInput then return end
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        dragInput = input
+        dragStart = Vector2.new(input.Position.X,input.Position.Y)
+        startPosition = trigger.AbsolutePosition
+        moved = false
+    end
 end)
-
--- Hitung titik terendah tubuh pemain (kaki) secara dinamis
--- agar platform selalu spawn TEPAT di bawah kaki, apa pun pose karakter (berdiri/lompat)
-local function getLowestBodyY(char)
-	local lowestY = nil
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") and part.Name ~= "ZxN" then
-			-- Lewati handle aksesori (topi dll) agar tidak menggeser posisi spawn
-			if part.Parent and part.Parent:IsA("Accessory") then
-				continue
-			end
-			local bottomY = part.Position.Y - part.Size.Y / 2
-			if lowestY == nil or bottomY < lowestY then
-				lowestY = bottomY
-			end
-		end
-	end
-	-- Fallback jika tidak ada part tubuh ditemukan (asumsi tinggi standar karakter)
-	if lowestY == nil and humanoidRootPart then
-		lowestY = humanoidRootPart.Position.Y - 3
-	end
-	return lowestY
-end
-
-local function enablePlatformLock()
-	-- Selalu ambil referensi karakter terbaru (mencegah referensi basi/stale
-	-- yang menyebabkan platform gagal spawn saat lompat atau setelah respawn)
-	character = player.Character
-	if not character then return end
-	humanoidRootPart = character:FindFirstChild("HumanoidRootPart")
-	if not humanoidRootPart then return end
-
-	-- Hapus platform lama jika masih tersisa
-	if lockPlatform then
-		lockPlatform:Destroy()
-		lockPlatform = nil
-	end
-
-	-- Reset penyesuaian UP/DOWN agar platform selalu spawn TEPAT di bawah kaki
-	-- setiap kali tombol ON dinyalakan (termasuk setelah dimatikan lalu dinyalakan lagi)
-	platformYOffset = 0
-
-	-- Buat Part Pijakan Transparan
-	lockPlatform = Instance.new("Part")
-	lockPlatform.Name = "ZxN"
-	lockPlatform.Size = Vector3.new(5, 1, 5)
-	lockPlatform.Anchored = true
-	lockPlatform.CanCollide = true
-	lockPlatform.Transparency = 1 -- Transparan sepenuhnya (Ubah ke 0.5 jika ingin sedikit terlihat saat debug)
-	lockPlatform.Material = Enum.Material.SmoothPlastic
-
-	-- Posisi Y: permukaan ATAS platform tepat di titik terendah kaki pemain
-	-- (Position.Y - Size.Y/2 = permukaan atas), sehingga TIDAK ADA celah vertikal
-	local feetY = getLowestBodyY(character)
-	if feetY == nil then return end
-	local spawnY = feetY - lockPlatform.Size.Y / 2
-
-	lockPlatform.Position = Vector3.new(humanoidRootPart.Position.X, spawnY, humanoidRootPart.Position.Z)
-	lockPlatform.Parent = workspace
-
-	if renderConnection then renderConnection:Disconnect() end
-
-	local currentY = spawnY + platformYOffset
-
-	renderConnection = RunService.RenderStepped:Connect(function(dt)
-		if isLocked and lockPlatform and humanoidRootPart then
-			local targetY = spawnY + platformYOffset
-			-- Lerp halus menuju ketinggian target (tidak melompat)
-			currentY = currentY + (targetY - currentY) * math.min(dt * 12, 1)
-			lockPlatform.Position = Vector3.new(humanoidRootPart.Position.X, currentY, humanoidRootPart.Position.Z)
-		end
-	end)
-end
-
-local function disablePlatformLock()
-	if renderConnection then
-		renderConnection:Disconnect()
-		renderConnection = nil
-	end
-
-	if lockPlatform then
-		lockPlatform:Destroy()
-		lockPlatform = nil
-	end
-
-	-- Pastikan tidak ada part ZxN lain yang tersisa di workspace (pembersihan total)
-	for _, descendant in ipairs(workspace:GetDescendants()) do
-		if descendant:IsA("BasePart") and descendant.Name == "ZxN" then
-			descendant:Destroy()
-		end
-	end
-end
-
-local playerGui = player:WaitForChild("PlayerGui")
-
-local existingGui = playerGui:FindFirstChild("VerticalLockGui")
-if existingGui then existingGui:Destroy() end
-
--- Bersihkan sisa platform dari instance script sebelumnya (mencegah zombie platform)
-for _, descendant in ipairs(workspace:GetDescendants()) do
-	if descendant:IsA("BasePart")
-		and (descendant.Name == "TransparentLockPlatform" or descendant.Name == "ZxN") then
-		descendant:Destroy()
-	end
-end
-
-local screenGui = Instance.new("ScreenGui")
-screenGui.Name = "VerticalLockGui"
-screenGui.ResetOnSpawn = false
-screenGui.Parent = playerGui
-
--- Jika GUI dihapus (tombol OFF di ZxN atau instance script baru),
--- matikan SELURUH script ini agar tidak menjadi zombie
-local offsetConnection = nil
-screenGui.Destroying:Connect(function()
-	disablePlatformLock()
-	if offsetConnection then
-		offsetConnection:Disconnect()
-		offsetConnection = nil
-	end
-	if characterAddedConnection then
-		characterAddedConnection:Disconnect()
-		characterAddedConnection = nil
-	end
+connections[#connections+1] = UserInputService.InputChanged:Connect(function(input)
+    if not dragInput then return end
+    if input ~= dragInput and not (dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement) then return end
+    local delta = Vector2.new(input.Position.X,input.Position.Y) - dragStart
+    if delta.Magnitude > 6 then moved = true end
+    if moved then
+        local bounds = gui.AbsoluteSize
+        local pos = startPosition + delta
+        local origin = gui.AbsolutePosition
+        trigger.Position = UDim2.fromOffset(math.clamp(pos.X-origin.X,0,math.max(0,bounds.X-trigger.AbsoluteSize.X)),math.clamp(pos.Y-origin.Y,0,math.max(0,bounds.Y-trigger.AbsoluteSize.Y)))
+    end
 end)
-
-toggleButton = Instance.new("TextButton")
-toggleButton.Name = "ToggleButton"
-toggleButton.Size = UDim2.new(0, 50, 0, 50)
-toggleButton.Position = UDim2.new(0.85, -80, 0.5, -25)
-toggleButton.BackgroundColor3 = Color3.fromRGB(220, 50, 50) -- Merah (OFF)
-toggleButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-toggleButton.TextSize = 16
-toggleButton.Font = Enum.Font.SourceSansBold
-toggleButton.Text = "OFF"
-toggleButton.Parent = screenGui
-
-local uiCorner = Instance.new("UICorner")
-uiCorner.CornerRadius = UDim.new(0, 8)
-uiCorner.Parent = toggleButton
-
--- Tombol UP (di atas tombol Lock Vertikal): naikkan papan 1 stud
-local upButton = Instance.new("TextButton")
-upButton.Name = "UpButton"
-upButton.Size = UDim2.new(0, 50, 0, 40)
-upButton.Position = UDim2.new(0.85, -80, 0.5, -95)
-upButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-upButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-upButton.TextSize = 16
-upButton.Font = Enum.Font.SourceSansBold
-upButton.Text = "UP"
-upButton.Parent = screenGui
-
-local upCorner = Instance.new("UICorner")
-upCorner.CornerRadius = UDim.new(0, 8)
-upCorner.Parent = upButton
-
--- Tombol DOWN (di bawah tombol Lock Vertikal): turunkan papan 1 stud
-local downButton = Instance.new("TextButton")
-downButton.Name = "DownButton"
-downButton.Size = UDim2.new(0, 50, 0, 40)
-downButton.Position = UDim2.new(0.85, -80, 0.5, 30)
-downButton.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-downButton.TextColor3 = Color3.fromRGB(255, 255, 255)
-downButton.TextSize = 16
-downButton.Font = Enum.Font.SourceSansBold
-downButton.Text = "DOWN"
-downButton.Parent = screenGui
-
-local downCorner = Instance.new("UICorner")
-downCorner.CornerRadius = UDim.new(0, 8)
-downCorner.Parent = downButton
-
-local holdDirection = 0 -- 1 = UP ditahan, -1 = DOWN ditahan, 0 = tidak ada
-local MOVE_SPEED = 12 -- kecepatan gerak papan (stud per detik)
-
-local function bindHoldButton(button, direction)
-	button.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			holdDirection = direction
-		end
-	end)
-
-	button.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1
-			or input.UserInputType == Enum.UserInputType.Touch then
-			if holdDirection == direction then
-				holdDirection = 0
-			end
-		end
-	end)
-
-	-- Jaga-jaga jika kursor keluar dari tombol saat masih ditahan
-	button.MouseLeave:Connect(function()
-		if holdDirection == direction then
-			holdDirection = 0
-		end
-	end)
+connections[#connections+1] = UserInputService.InputEnded:Connect(function(input)
+    if input ~= dragInput then return end
+    dragInput = nil
+    if not moved and trigger.Visible then setHidden(false) end
+end)
+local function refresh()
+    toggle.Text = locked and "ON" or "OFF"
+    toggle.BackgroundColor3 = locked and Color3.fromRGB(50,200,50) or Color3.fromRGB(220,50,50)
+    autoButton.BackgroundColor3 = auto and Color3.fromRGB(50,200,50) or Color3.fromRGB(220,50,50)
 end
-
-bindHoldButton(upButton, 2)
-bindHoldButton(downButton, -2)
-
--- Loop kontinu: selama tombol ditahan, offset bergerak mulus sesuai waktu (delta time)
-offsetConnection = RunService.RenderStepped:Connect(function(dt)
-	if holdDirection ~= 0 then
-		platformYOffset += holdDirection * MOVE_SPEED * dt
-	end
+local function body()
+    local c = player.Character
+    if not c then return end
+    local root = c:FindFirstChild("HumanoidRootPart")
+    local hum = c:FindFirstChildOfClass("Humanoid")
+    if not root or not hum or hum.Health <= 0 then return end
+    local feet = root.Position.Y - root.Size.Y/2 - hum.HipHeight
+    if hum.RigType == Enum.HumanoidRigType.R6 then
+        local leg = c:FindFirstChild("Left Leg")
+        feet = feet - (leg and leg.Size.Y or 2)
+    end
+    return c, root, hum, feet
+end
+local function stop()
+    locked, auto, hold = false, false, 0
+    if platform then platform:Destroy(); platform = nil end
+    refresh()
+end
+local function start()
+    local c, root, hum, feet = body()
+    if not c then return false end
+    if platform then platform:Destroy() end
+    platform = Instance.new("Part")
+    platform.Name = "ZxN"
+    platform.Size = Vector3.new(5,1,5)
+    platform.Anchored = true
+    platform.CanCollide = true
+    platform.CanTouch = false
+    platform.Transparency = 1
+    targetY = feet - 0.5
+    currentY = targetY
+    platform.Position = Vector3.new(root.Position.X,currentY,root.Position.Z)
+    platform.Parent = workspace
+    locked = true
+    refresh()
+    return true
+end
+toggle.Activated:Connect(function()
+    if locked then stop() else start() end
 end)
-
-toggleButton.MouseButton1Click:Connect(function()
-	isLocked = not isLocked
-
-	if isLocked then
-		toggleButton.Text = "ON"
-		toggleButton.BackgroundColor3 = Color3.fromRGB(50, 200, 50) -- Hijau (ON)
-		enablePlatformLock()
-	else
-		toggleButton.Text = "OFF"
-		toggleButton.BackgroundColor3 = Color3.fromRGB(220, 50, 50) -- Merah (OFF)
-		disablePlatformLock()
-	end
+autoButton.Activated:Connect(function()
+    if auto then auto = false
+    elseif locked or start() then auto = true end
+    refresh()
 end)
+local function bindHold(b, direction)
+    b.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then hold = direction end
+    end)
+    b.InputEnded:Connect(function(i)
+        if (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1) and hold == direction then hold = 0 end
+    end)
+    b.MouseLeave:Connect(function() if hold == direction then hold = 0 end end)
+end
+bindHold(up,1)
+bindHold(down,-1)
+connections[#connections+1] = player.CharacterAdded:Connect(stop)
+connections[#connections+1] = RunService.Heartbeat:Connect(function(dt)
+    if not locked or not platform then return end
+    local c, root, hum, feet = body()
+    if not c then stop(); return end
+    if hold ~= 0 then
+        targetY = targetY + hold * 24 * dt
+    elseif auto and root.AssemblyLinearVelocity.Y <= 1 and hum.FloorMaterial ~= Enum.Material.Air then
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = {c, platform}
+        params.RespectCanCollide = true
+        params.CollisionGroup = root.CollisionGroup
+        -- Probe beneath the character, ignoring our own invisible platform.
+        local distance = root.Position.Y - feet + 0.3
+        local hit = workspace:Raycast(root.Position, Vector3.new(0,-distance,0),params)
+        if hit and hit.Normal.Y >= 0.65 and math.abs(hit.Position.Y-feet) <= 0.3 then
+            local newY = hit.Position.Y - platform.Size.Y/2
+            if newY > math.max(targetY,currentY) + 0.05 then
+                targetY = newY
+                currentY = newY
+            end
+        end
+    end
+    currentY = currentY + (targetY-currentY)*math.min(dt*12,1)
+    platform.Position = Vector3.new(root.Position.X,currentY,root.Position.Z)
+end)
+gui.Destroying:Connect(function()
+    if platform then platform:Destroy(); platform = nil end
+    for _, connection in ipairs(connections) do connection:Disconnect() end
+end)
+refresh()
