@@ -1,0 +1,100 @@
+
+--// GUI HIDE / SHOW BUTTON
+--// Place in StarterPlayer > StarterPlayerScripts
+
+local Players = game:GetService("Players")
+local StarterGui = game:GetService("StarterGui")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+-- Configuration
+local BUTTON_SIZE = 42
+local BUTTON_MARGIN = 18
+local BUTTON_OPACITY = 0.1
+
+local hidden = false
+local previousStates = {}
+
+-- ScreenGui
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "UniversalGUIController"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 999999999
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Global
+screenGui.Parent = playerGui
+
+-- Button
+local button = Instance.new("TextButton")
+button.Name = "HideGUIButton"
+button.Size = UDim2.fromOffset(BUTTON_SIZE, BUTTON_SIZE)
+button.Position = UDim2.new(0, BUTTON_MARGIN, 1, -BUTTON_MARGIN)
+button.AnchorPoint = Vector2.new(0, 1)
+button.BackgroundColor3 = Color3.fromRGB(20, 20, 20)
+button.BackgroundTransparency = 1 - BUTTON_OPACITY
+button.BorderSizePixel = 0
+button.Text = "×"
+button.TextColor3 = Color3.fromRGB(255, 255, 255)
+button.TextSize = 27
+button.Font = Enum.Font.GothamBold
+button.AutoButtonColor = true
+button.Active = true
+button.Selectable = true
+button.ZIndex = 999999999
+button.Parent = screenGui
+
+-- Circular shape
+local corner = Instance.new("UICorner")
+corner.CornerRadius = UDim.new(1, 0)
+corner.Parent = button
+
+-- Subtle border
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(255, 255, 255)
+stroke.Transparency = 0.65
+stroke.Thickness = 1
+stroke.Parent = button
+
+-- Hide / Show function
+local function toggleGUI()
+
+    hidden = not hidden
+
+    if hidden then
+        -- Save and hide all other ScreenGuis
+        previousStates = {}
+
+        for _, gui in ipairs(playerGui:GetChildren()) do
+            if gui:IsA("ScreenGui") and gui ~= screenGui then
+                previousStates[gui] = gui.Enabled
+                gui.Enabled = false
+            end
+        end
+
+        button.Text = "×"
+
+    else
+        -- Restore previous GUI states
+        for gui, wasEnabled in pairs(previousStates) do
+            if gui and gui.Parent == playerGui then
+                gui.Enabled = wasEnabled
+            end
+        end
+
+        previousStates = {}
+        button.Text = "×"
+    end
+end
+
+button.Activated:Connect(toggleGUI)
+
+-- Handle newly created GUIs while hidden
+playerGui.ChildAdded:Connect(function(child)
+    if hidden and child:IsA("ScreenGui") and child ~= screenGui then
+        previousStates[child] = child.Enabled
+        child.Enabled = false
+    end
+end)
+
+print("[GUI Controller] Loaded successfully")
