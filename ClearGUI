@@ -1,22 +1,23 @@
-
---// GUI HIDE / SHOW BUTTON
---// Place in StarterPlayer > StarterPlayerScripts
-
 local Players = game:GetService("Players")
-local StarterGui = game:GetService("StarterGui")
 
 local player = Players.LocalPlayer
 local playerGui = player:WaitForChild("PlayerGui")
 
--- Configuration
-local BUTTON_SIZE = 42
+local BUTTON_SIZE = 30
 local BUTTON_MARGIN = 18
-local BUTTON_OPACITY = 0.1
+local BUTTON_OPACITY = 0.10
+local ANALOG_OPACITY = 0.05
+local JUMP_HIDDEN_OPACITY = 0.01
 
 local hidden = false
-local previousStates = {}
+local previousGuiStates = {}
+local originalControlProperties = setmetatable({}, { __mode = "k" })
+local overheadStates = setmetatable({}, { __mode = "k" })
+local overheadConnections = {}
 
--- ScreenGui
+local CONTROL_TRANSPARENCY = 1 - ANALOG_OPACITY
+local JUMP_HIDDEN_TRANSPARENCY = 1 - JUMP_HIDDEN_OPACITY
+
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "UniversalGUIController"
 screenGui.ResetOnSpawn = false
@@ -25,7 +26,6 @@ screenGui.DisplayOrder = 999999999
 screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Global
 screenGui.Parent = playerGui
 
--- Button
 local button = Instance.new("TextButton")
 button.Name = "HideGUIButton"
 button.Size = UDim2.fromOffset(BUTTON_SIZE, BUTTON_SIZE)
@@ -44,56 +44,320 @@ button.Selectable = true
 button.ZIndex = 999999999
 button.Parent = screenGui
 
--- Circular shape
 local corner = Instance.new("UICorner")
 corner.CornerRadius = UDim.new(1, 0)
 corner.Parent = button
 
--- Subtle border
 local stroke = Instance.new("UIStroke")
 stroke.Color = Color3.fromRGB(255, 255, 255)
 stroke.Transparency = 0.65
 stroke.Thickness = 1
 stroke.Parent = button
 
--- Hide / Show function
-local function toggleGUI()
+local function rememberProperty(object, property)
+    originalControlProperties[object] = originalControlProperties[object] or {}
+    local saved = originalControlProperties[object]
 
+    if saved[property] == nil then
+        local success, value = pcall(function()
+            return object[property]
+        end)
+
+        if success then
+            saved[property] = value
+        end
+    end
+end
+
+local function setVisualTransparency(object, property, transparency)
+    if not object then
+        return
+    end
+
+    rememberProperty(object, property)
+
+    pcall(function()
+        object[property] = transparency
+    end)
+end
+
+local function applyAnalogTransparency(thumbstick)
+    if not thumbstick then
+        return
+    end
+
+    local function apply(object)
+        if object:IsA("ImageLabel") or object:IsA("ImageButton") then
+            setVisualTransparency(object, "ImageTransparency", CONTROL_TRANSPARENCY)
+            setVisualTransparency(object, "BackgroundTransparency", CONTROL_TRANSPARENCY)
+        elseif object:IsA("Frame") then
+            setVisualTransparency(object, "BackgroundTransparency", CONTROL_TRANSPARENCY)
+        elseif object:IsA("TextLabel") or object:IsA("TextButton") then
+            setVisualTransparency(object, "TextTransparency", CONTROL_TRANSPARENCY)
+            setVisualTransparency(object, "BackgroundTransparency", CONTROL_TRANSPARENCY)
+        end
+    end
+
+    apply(thumbstick)
+
+    for _, object in ipairs(thumbstick:GetDescendants()) do
+        apply(object)
+    end
+end
+
+local function applyJumpTransparency(jumpButton)
+    if not jumpButton then
+        return
+    end
+
+    local function apply(object)
+        if object:IsA("ImageLabel") or object:IsA("ImageButton") then
+            if hidden then
+                setVisualTransparency(object, "ImageTransparency", JUMP_HIDDEN_TRANSPARENCY)
+                setVisualTransparency(object, "BackgroundTransparency", JUMP_HIDDEN_TRANSPARENCY)
+            else
+                local saved = originalControlProperties[object]
+                if saved then
+                    pcall(function()
+                        if saved.ImageTransparency ~= nil then
+                            object.ImageTransparency = saved.ImageTransparency
+                        end
+                        if saved.BackgroundTransparency ~= nil then
+                            object.BackgroundTransparency = saved.BackgroundTransparency
+                        end
+                    end)
+                end
+            end
+        elseif object:IsA("TextLabel") or object:IsA("TextButton") then
+            if hidden then
+                setVisualTransparency(object, "TextTransparency", JUMP_HIDDEN_TRANSPARENCY)
+                setVisualTransparency(object, "BackgroundTransparency", JUMP_HIDDEN_TRANSPARENCY)
+            else
+                local saved = originalControlProperties[object]
+                if saved then
+                    pcall(function()
+                        if saved.TextTransparency ~= nil then
+                            object.TextTransparency = saved.TextTransparency
+                        end
+                        if saved.BackgroundTransparency ~= nil then
+                            object.BackgroundTransparency = saved.BackgroundTransparency
+                        end
+                    end)
+                end
+            end
+        elseif object:IsA("Frame") then
+            if hidden then
+                setVisualTransparency(object, "BackgroundTransparency", JUMP_HIDDEN_TRANSPARENCY)
+            else
+                local saved = originalControlProperties[object]
+                if saved and saved.BackgroundTransparency ~= nil then
+                    pcall(function()
+                        object.BackgroundTransparency = saved.BackgroundTransparency
+                    end)
+                end
+            end
+        end
+    end
+
+    apply(jumpButton)
+
+    for _, object in ipairs(jumpButton:GetDescendants()) do
+        apply(object)
+    end
+end
+
+local function updateMobileControls()
+    local touchGui = playerGui:FindFirstChild("TouchGui")
+    if not touchGui then
+        return
+    end
+
+    applyJumpTransparency(touchGui:FindFirstChild("JumpButton", true))
+    applyAnalogTransparency(touchGui:FindFirstChild("DynamicThumbstickFrame", true))
+end
+
+local function saveOverheadState(object)
+    if overheadStates[object] then
+        return
+    end
+
+    if object:IsA("BillboardGui") then
+        overheadStates[object] = {
+            kind = "BillboardGui",
+            Enabled = object.Enabled,
+            MaxDistance = object.MaxDistance
+        }
+    elseif object:IsA("Humanoid") then
+        overheadStates[object] = {
+            kind = "Humanoid",
+            DisplayDistanceType = object.DisplayDistanceType,
+            NameDisplayDistance = object.NameDisplayDistance,
+            HealthDisplayDistance = object.HealthDisplayDistance
+        }
+    end
+end
+
+local function hideOverheadObject(object)
+    if object:IsA("BillboardGui") then
+        saveOverheadState(object)
+        pcall(function()
+            object.Enabled = false
+        end)
+    elseif object:IsA("Humanoid") then
+        saveOverheadState(object)
+        pcall(function()
+            object.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+            object.NameDisplayDistance = 0
+            object.HealthDisplayDistance = 0
+        end)
+    end
+end
+
+local function restoreOverheadObject(object)
+    local state = overheadStates[object]
+    if not state then
+        return
+    end
+
+    if state.kind == "BillboardGui" and object:IsA("BillboardGui") then
+        pcall(function()
+            object.MaxDistance = state.MaxDistance
+            object.Enabled = state.Enabled
+        end)
+    elseif state.kind == "Humanoid" and object:IsA("Humanoid") then
+        pcall(function()
+            object.DisplayDistanceType = state.DisplayDistanceType
+            object.NameDisplayDistance = state.NameDisplayDistance
+            object.HealthDisplayDistance = state.HealthDisplayDistance
+        end)
+    end
+
+    overheadStates[object] = nil
+end
+
+local function processOverheadInCharacter(character, shouldHide)
+    if not character then
+        return
+    end
+
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        if shouldHide then
+            hideOverheadObject(humanoid)
+        else
+            restoreOverheadObject(humanoid)
+        end
+    end
+
+    for _, object in ipairs(character:GetDescendants()) do
+        if object:IsA("BillboardGui") then
+            if shouldHide then
+                hideOverheadObject(object)
+            else
+                restoreOverheadObject(object)
+            end
+        end
+    end
+end
+
+local function setupCharacter(targetPlayer, character)
+    if overheadConnections[character] then
+        overheadConnections[character]:Disconnect()
+        overheadConnections[character] = nil
+    end
+
+    processOverheadInCharacter(character, hidden)
+
+    overheadConnections[character] = character.DescendantAdded:Connect(function(object)
+        if object:IsA("BillboardGui") or object:IsA("Humanoid") then
+            if hidden then
+                hideOverheadObject(object)
+            end
+        end
+    end)
+end
+
+local function setupPlayer(targetPlayer)
+    targetPlayer.CharacterAdded:Connect(function(character)
+        task.defer(setupCharacter, targetPlayer, character)
+    end)
+
+    if targetPlayer.Character then
+        task.defer(setupCharacter, targetPlayer, targetPlayer.Character)
+    end
+end
+
+for _, targetPlayer in ipairs(Players:GetPlayers()) do
+    setupPlayer(targetPlayer)
+end
+
+Players.PlayerAdded:Connect(setupPlayer)
+
+local function hideOtherGuis()
+    previousGuiStates = {}
+
+    for _, gui in ipairs(playerGui:GetChildren()) do
+        if gui:IsA("ScreenGui")
+            and gui ~= screenGui
+            and gui.Name ~= "TouchGui" then
+
+            previousGuiStates[gui] = gui.Enabled
+            gui.Enabled = false
+        end
+    end
+end
+
+local function restoreOtherGuis()
+    for gui, wasEnabled in pairs(previousGuiStates) do
+        if gui and gui.Parent == playerGui then
+            gui.Enabled = wasEnabled
+        end
+    end
+
+    previousGuiStates = {}
+end
+
+local function updateAllOverheads(shouldHide)
+    for _, targetPlayer in ipairs(Players:GetPlayers()) do
+        if targetPlayer.Character then
+            processOverheadInCharacter(targetPlayer.Character, shouldHide)
+        end
+    end
+end
+
+local function toggleGUI()
     hidden = not hidden
 
     if hidden then
-        -- Save and hide all other ScreenGuis
-        previousStates = {}
-
-        for _, gui in ipairs(playerGui:GetChildren()) do
-            if gui:IsA("ScreenGui") and gui ~= screenGui then
-                previousStates[gui] = gui.Enabled
-                gui.Enabled = false
-            end
-        end
-
-        button.Text = "×"
-
+        hideOtherGuis()
+        updateAllOverheads(true)
     else
-        -- Restore previous GUI states
-        for gui, wasEnabled in pairs(previousStates) do
-            if gui and gui.Parent == playerGui then
-                gui.Enabled = wasEnabled
-            end
-        end
-
-        previousStates = {}
-        button.Text = "×"
+        restoreOtherGuis()
+        updateAllOverheads(false)
     end
+
+    updateMobileControls()
 end
 
 button.Activated:Connect(toggleGUI)
 
--- Handle newly created GUIs while hidden
 playerGui.ChildAdded:Connect(function(child)
-    if hidden and child:IsA("ScreenGui") and child ~= screenGui then
-        previousStates[child] = child.Enabled
+    if child.Name == "TouchGui" then
+        task.wait(0.25)
+        updateMobileControls()
+        return
+    end
+
+    if hidden and child:IsA("ScreenGui") and child ~= screenGui and child.Name ~= "TouchGui" then
+        previousGuiStates[child] = child.Enabled
         child.Enabled = false
+    end
+end)
+
+task.spawn(function()
+    while screenGui.Parent do
+        updateMobileControls()
+        task.wait(1)
     end
 end)
 
